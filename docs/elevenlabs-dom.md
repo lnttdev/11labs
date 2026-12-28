@@ -30,7 +30,15 @@ input-otp (3 - 3), nút "Confirm Code" bị disable tới khi đủ 6 số. App 
 (`autocomplete=one-time-code` / name chứa otp|code / `maxlength=6`) hoặc ≥4 ô `maxlength=1`,
 hoặc chữ authenticator / two-factor / verification code.
 
-Phiên đăng nhập giữ qua lần tắt/mở app (đóng app bình thường; cookie trong profile của tài khoản).
+Phiên đăng nhập giữ qua lần tắt/mở app (đóng app bình thường; lưu trong profile của tài khoản).
+Kiểm chứng thực tế (2026-12-26): ElevenLabs xác thực `/app` bằng **Firebase Auth** lưu trong **`localStorage`**
+(`firebase:authUser:<apiKey>:[DEFAULT]` — Chrome `browserLocalPersistence`) và/hoặc **IndexedDB**
+(`firebaseLocalStorageDb` → objectStore `firebaseLocalStorage`, `keyPath: fbase_key`, chứa `stsTokenManager`
+với `refreshToken`/`accessToken` và `email`), **không** lưu phiên đăng nhập trong HTTP Cookie. Các cookie như
+`xi_website_user`, `fern_token`, `bootstrap_data`, `GCLB`, `__sec__*` chỉ là metadata/docs/bảo mật — nạp riêng
+50 cookie từ J2TEAM Cookies vào profile sạch vẫn bị chuyển về `/app/sign-in?redirect=%2Fapp`. Do đó chức năng
+Import/Export phiên (`src/session_io.py`, `extension/`) đọc/ghi đồng thời cả `localStorage` + `firebaseLocalStorageDb`
++ Cookies theo chuẩn `elevenlabs-session-v1`.
 
 ## Trang Text to Speech (đo 2026-12-23, `tools/probe_tts*.py`, profile bản sao)
 
@@ -76,6 +84,9 @@ Dialog chọn giọng **nhớ trạng thái giữa các lần mở** (tab, lọc
   mỗi `\n` thành hardBreak, nhãn `[whispers]` giữ nguyên. Bộ đếm trang tính hardBreak = 1 ký tự.
   Dán chèn tại caret (không thay thế): xóa trước bằng `button[aria-label="Clear text"]`.
 - Nút tạo: `button[data-testid=tts-generate]` (aria-label "Generate speech Ctrl+Enter"), chỉ hiện khi có chữ.
+- Nút Auto-tag AI tích hợp trên trang (đo 2026-12-26): `button[data-testid=tts-v3-enhance-button]` (text "Auto-tag",
+  chỉ hiện khi ô soạn có chữ). Bấm vào sẽ disable cả nút Auto-tag (text đổi thành `"Loading...\nAuto-tag"`) lẫn
+  `tts-generate`, sau ~3–5 s tự chèn nhãn cảm xúc & nhịp ngắt (vd. `[thoughtful] ...`) vào ô soạn rồi mở khóa lại cả hai nút.
 - Free tier có thể bị chặn theo IP: bấm Generate → `[role=dialog]` "Unusual activity detected ... Free tier usage
   has been temporarily disabled ..." (không trừ credit). Gặp 2026-12-23 trên máy này cho tài khoản free.
 - History: `GET /v1/history?page_size=20` (200, `history[].history_item_id`), audio:

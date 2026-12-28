@@ -5,7 +5,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from srt_voice import Part, parse_srt, plan_parts
+from srt_voice import (
+    Part,
+    auto_tag_line,
+    auto_tag_lines,
+    chunk_text,
+    parse_srt,
+    plan_parts,
+    split_text_to_sentences,
+    strip_tags,
+)
 
 GOOD = """1
 00:00:01,000 --> 00:00:03,500
@@ -130,3 +139,35 @@ def test_plan_accepts_txt_and_names_folder_after_it(tmp_path):
     assert errors == [] and [p.path for p in parts] == [
         tmp_path / "02-VOICE-suat-chieu-cuoi" / "1.mp3", tmp_path / "02-VOICE-suat-chieu-cuoi" / "2.mp3"]
     assert parts[0].text == "Câu một."
+
+
+def test_split_and_chunk_text_modes():
+    raw = "Có bao giờ bạn tự hỏi? Đêm nay rất kỳ lạ! Mọi thứ yên lặng... rồi gió nổi lên."
+    sentences = split_text_to_sentences(raw)
+    assert sentences == [
+        "Có bao giờ bạn tự hỏi?",
+        "Đêm nay rất kỳ lạ!",
+        "Mọi thứ yên lặng... rồi gió nổi lên.",
+    ]
+    assert chunk_text(raw, 0) == sentences
+    grouped = chunk_text(raw, 45)
+    assert len(grouped) == 2
+    assert all(len(g) <= 45 for g in grouped)
+    # Single very long sentence still splits cleanly under max_chars.
+    long_line = "Một câu rất dài, có dấu phẩy ở giữa, và tiếp tục kéo dài thêm nhiều chữ nữa để kiểm tra cắt."
+    parts = chunk_text(long_line, 35)
+    assert len(parts) >= 3 and all(len(p) <= 35 for p in parts)
+
+
+def test_auto_tag_and_strip_tags():
+    assert auto_tag_line("Tại sao bạn lại làm vậy?").startswith("[curious] ")
+    assert auto_tag_line("Trong bóng tối đáng sợ đó, không ai lên tiếng.").startswith("[whispers] ")
+    assert auto_tag_line("Đột nhiên cánh cửa bật mở.").startswith("[gasp] ")
+    assert auto_tag_line("Thật mệt mỏi sau một ngày dài.").startswith("[sighs] ")
+    # Never double-tag a line that already has a tag.
+    assert auto_tag_line("[warmly] Xin chào bạn.") == "[warmly] Xin chào bạn."
+    # Horror style falls back to [tense] for neutral long sentences.
+    horror = auto_tag_lines(["Bước chân vang lên chậm rãi dọc hành lang cũ kỹ."], "Kinh dị / Bí ẩn")
+    assert horror[0].startswith("[tense] ")
+    # Strip removes all tags cleanly.
+    assert strip_tags("[whispers] Xin chào.\n[curious] Khỏe không?") == "Xin chào.\nKhỏe không?"

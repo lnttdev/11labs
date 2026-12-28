@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "ElevenLabs Session Sync",
+  "version": "1.0.0",
+  "description": "Xuất và nhập phiên đăng nhập ElevenLabs (Firebase IndexedDB + Cookie + localStorage) tương thích ElevenLabs Tool.",
+  "permissions": [
+    "cookies",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://*.elevenlabs.io/*"
+  ],
+  "action": {
+    "default_title": "ElevenLabs Session Sync",
+    "default_popup": "popup.html"
+  }
+}

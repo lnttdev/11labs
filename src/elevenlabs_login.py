@@ -29,7 +29,7 @@ _FINAL = {
     ),
     "missing-username": "tài khoản này chưa có email trong config.",
     "missing-password": (
-        "config để trống mật khẩu: đăng nhập tay (Google/Apple/SSO) trên trang."
+        "config để trống mật khẩu: dùng 'Phiên / Cookie → Import phiên' hoặc đăng nhập tay (Google/Apple/SSO) trên trang."
     ),
 }
 _PROGRESS = {

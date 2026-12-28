@@ -45,7 +45,7 @@ class AccountsDialog(QDialog):
         self.rows: list[_Row] = []
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "Mỗi dòng một tài khoản. Bỏ trống mật khẩu nếu đăng nhập bằng Google/Apple. "
+            "Mỗi dòng một tài khoản. Bỏ trống mật khẩu nếu đăng nhập bằng Google/Apple hoặc Import phiên. "
             "Secret 2FA: chuỗi dùng trên 2fa.live / app authenticator (vd. JBSW Y3DP …); "
             "app tự tính mã 6 số khi ElevenLabs hỏi, secret không gửi đi đâu. Bỏ trống nếu "
             "tài khoản không bật 2FA."

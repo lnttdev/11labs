@@ -530,3 +530,205 @@ def test_subtitle_job_keeps_the_configured_voice(srt_window):
     window.start_srt(srt)
     window._on_voice_selected("voice-done", {}, "base", "Tung Dang - Deep, Warm and Resonant")
     assert FakeJob.made[-1].kwargs["voice"] == "Tung Dang - Deep, Warm and Resonant"
+
+
+def _fake_session_json(email: str) -> str:
+    return json.dumps({
+        "format": "elevenlabs-session-v1",
+        "version": 1,
+        "url": "https://elevenlabs.io",
+        "email": email,
+        "cookies": [
+            {"name": "GCLB", "value": "x", "domain": "elevenlabs.io", "path": "/", "secure": True, "httpOnly": True}
+        ],
+        "firebase_local_storage": [{
+            "fbase_key": "firebase:authUser:KEY:[DEFAULT]",
+            "value": {"uid": "u1", "email": email, "stsTokenManager": {"refreshToken": "rt", "accessToken": "at"}},
+        }],
+        "local_storage": {"k": "v"},
+    })
+
+
+def test_import_cookie_only_warns_and_does_not_call_transfer(config, monkeypatch):
+    window = make(config)
+    warns, calls = [], []
+    monkeypatch.setattr(window, "_warn_session", warns.append)
+    monkeypatch.setattr(window._session_transfer, "import_into", lambda *a: calls.append(a))
+    cookie_only = json.dumps({
+        "url": "https://elevenlabs.io",
+        "cookies": [{"name": "GCLB", "value": "1", "domain": "elevenlabs.io", "path": "/"}],
+    })
+    window.import_session_payloads([("j2team.json", cookie_only)])
+    assert calls == []
+    assert len(warns) == 1 and "firebaseLocalStorageDb" in warns[0]
+
+
+def test_import_multiple_sessions_registers_accounts_and_switches_profile(config, monkeypatch):
+    window = make(config)
+    warns, imported = [], []
+    monkeypatch.setattr(window, "_warn_session", warns.append)
+
+    def fake_import(profile, bundle, on_done):
+        imported.append((profile, bundle.email))
+        on_done(True, "ok")
+
+    monkeypatch.setattr(window._session_transfer, "import_into", fake_import)
+    window.import_session_payloads([
+        ("acc1.json", _fake_session_json("three@x.com")),
+        ("acc2.json", _fake_session_json("four@x.com")),
+    ])
+    assert warns == []
+    assert [email for _, email in imported] == ["three@x.com", "four@x.com"]
+    assert imported[0][0] is not imported[1][0]  # isolated profiles per account
+    saved = json.loads(config.read_text(encoding="utf-8"))["accounts"]
+    assert [row["email"] for row in saved] == ["one@x.com", "two@x.com", "three@x.com", "four@x.com"]
+    assert saved[2] == {"email": "three@x.com", "password": "", "totp_secret": ""}
+    assert window.combo.currentText() == "three@x.com"
+    assert "2 tài khoản" in window.status_label.text()
+
+
+def test_import_existing_account_keeps_password_and_totp_secret(config, monkeypatch):
+    raw = json.loads(config.read_text(encoding="utf-8"))
+    raw["accounts"][1]["totp_secret"] = "JBSWY3DPEHPK3PXP"
+    config.write_text(json.dumps(raw), encoding="utf-8")
+    window = make(config)
+    monkeypatch.setattr(window, "_warn_session", lambda _t: None)
+    monkeypatch.setattr(window._session_transfer, "import_into", lambda _p, _b, cb: cb(True, "ok"))
+    window.import_session_payloads([("two.json", _fake_session_json("TWO@x.com"))])
+    saved = json.loads(config.read_text(encoding="utf-8"))["accounts"]
+    assert len(saved) == 2
+    assert saved[1] == {"email": "two@x.com", "password": "p2", "totp_secret": "JBSWY3DPEHPK3PXP"}
+    assert window.combo.currentText() == "two@x.com"
+
+
+def test_export_session_reports_not_signed_in_when_empty(config, monkeypatch):
+    window = make(config)
+    warns = []
+    monkeypatch.setattr(window, "_warn_session", warns.append)
+    monkeypatch.setattr(
+        window._session_transfer,
+        "export_from",
+        lambda _p, _page, _email, cb: cb(None, "Tài khoản hiện tại chưa đăng nhập ElevenLabs"),
+    )
+    window.export_session_clipboard()
+    assert warns and "chưa đăng nhập" in warns[0]
+    assert not window._session_busy and window.session_button.isEnabled()
+
+
+def test_custom_stability_similarity_and_voice_id_persist_and_apply(config, monkeypatch):
+    window = make(config)
+    _pick_language(window, "Vietnamese")
+    window.stability_spin.setValue(50)
+    window.similarity_spin.setValue(80)
+    window.voice_id_input.setText("aN7cv9yXNrfIR87bDmyD")
+    saved = accounts.load_tts()
+    assert saved["stability"] == 50 and saved["similarity"] == 80
+    assert saved["voice_id"] == "aN7cv9yXNrfIR87bDmyD"
+
+    reopened = make(config)
+    assert reopened.stability_spin.value() == 50
+    assert reopened.similarity_spin.value() == 80
+    assert reopened.voice_id_input.text() == "aN7cv9yXNrfIR87bDmyD"
+
+    # When _on_settings finishes with Voice ID set, it resolves the Voice ID and passes 50/80 in status.
+    runs = []
+    monkeypatch.setattr(reopened, "_run", lambda script, done, cb: runs.append((done, cb)))
+    reopened._on_settings("settings-done", {"model": "Eleven v4", "effects": []})
+    assert "Stability 50%, Similarity 80%" in reopened.status_label.text()
+    assert runs and runs[0][0] == {"voice-resolved", "voice-not-found"}
+    # Simulate API resolved -> selects voice -> locks resolved voice name on VoiceJob.
+    runs[0][1]("voice-resolved", {"name": "Ninh Đôn - Deep & Warm"})
+    assert len(runs) == 2 and runs[1][0] == {"voice-done"}
+    assert reopened._voice_id_names["aN7cv9yXNrfIR87bDmyD"] == "Ninh Đôn - Deep & Warm"
+
+
+def test_voice_id_locks_resolved_name_in_voice_job(srt_window, monkeypatch):
+    window, srt = srt_window
+    _pick_language(window, "Vietnamese")
+    window.stability_spin.setValue(50)
+    window.similarity_spin.setValue(80)
+    window.voice_id_input.setText("aN7cv9yXNrfIR87bDmyD")
+    window.auto_tag_check.setChecked(True)
+    assert accounts.load_tts().get("auto_tag") is True
+    window.start_srt(srt)
+    assert "50%" in window.asked[0] and "80%" in window.asked[0] and "aN7cv9yXNrfIR87bDmyD" in window.asked[0]
+    assert "Auto-tag ElevenLabs" in window.asked[0]
+    window._on_voice_selected(
+        "voice-done",
+        {"selected": "Ninh Đôn - Deep & Warm"},
+        "base",
+        "Ninh Đôn - Deep & Warm",
+        voice_id="aN7cv9yXNrfIR87bDmyD",
+    )
+    assert FakeJob.made and FakeJob.made[-1].kwargs["voice"] == "Ninh Đôn - Deep & Warm"
+    assert FakeJob.made[-1].kwargs["auto_tag"] is True
+
+
+def test_render_todo_panel_tracks_progress_pause_and_resume(srt_window):
+    window, srt = srt_window
+    _pick_language(window, "Vietnamese")
+    # Cue 1 already exists on disk: should immediately show as done (1/2).
+    out_dir = srt.parent / "video"
+    out_dir.mkdir()
+    (out_dir / "1.mp3").write_bytes(b"MP3:1")
+    window.start_srt(srt)
+    assert not window.queue_panel.isHidden()
+    assert window.queue_panel.done_count() == 1 and window.queue_panel.total_count() == 2
+    assert window.queue_panel.state_of(1) == "done" and window.queue_panel.state_of(2) == "pending"
+    assert window.queue_toggle_button.text() == "Todo (1/2)"
+
+    window._on_settings("settings-done", {"model": "Eleven v4", "effects": []})
+    job = FakeJob.made[-1]
+    window._on_cue_changed(2, "running", "đang chạy Auto-tag của ElevenLabs…")
+    assert window.queue_panel.state_of(2) == "running"
+    assert window.queue_panel.pause_resume_button.text() == "Tạm dừng"
+
+    # Pause -> emits paused -> button switches to "Tiếp tục"
+    window.queue_panel.pause_resume_button.click()
+    assert job.stopped
+    job.finished.emit("paused", "Đã tạm dừng tạo voice.")
+    assert window.queue_panel.pause_resume_button.text() == "Tiếp tục"
+    assert window.queue_panel.pause_resume_button.isEnabled()
+
+    # Click "Tiếp tục" -> resumes the same todo list without re-picking the file
+    applied_before = len(window.applied)
+    window.queue_panel.pause_resume_button.click()
+    assert len(window.applied) == applied_before + 1
+    assert window.queue_panel.pause_resume_button.text() == "Tạm dừng"
+
+
+def test_sliders_drive_tts_values_and_preset_is_reference(config):
+    window = make(config)
+    _pick_language(window, "Vietnamese")
+    window.preset_combo.setCurrentIndex(window.preset_combo.findData("Kể chuyện kinh dị, bí ẩn"))
+    assert window.stability_slider.value() == 30 and window.similarity_slider.value() == 80
+    # Moving the sliders overrides the reference preset and syncs the spinboxes.
+    window.stability_slider.setValue(50)
+    window.similarity_slider.setValue(85)
+    assert window.stability_spin.value() == 50 and window.similarity_spin.value() == 85
+    reopened = make(config)
+    assert reopened.stability_slider.value() == 50 and reopened.similarity_slider.value() == 85
+
+
+def test_todo_list_is_populated_before_confirm_and_kept_if_declined(srt_window, monkeypatch):
+    window, srt = srt_window
+    _pick_language(window, "Vietnamese")
+    seen_before_confirm = {}
+
+    def fake_confirm(text):
+        seen_before_confirm["visible"] = not window.queue_panel.isHidden()
+        seen_before_confirm["total"] = window.queue_panel.total_count()
+        seen_before_confirm["button"] = window.queue_panel.pause_resume_button.text()
+        seen_before_confirm["text"] = text
+        return False
+
+    monkeypatch.setattr(window, "_confirm", fake_confirm)
+    window.start_srt(srt)
+    assert seen_before_confirm["visible"] is True
+    assert seen_before_confirm["total"] == 2
+    assert seen_before_confirm["button"] == "Bắt đầu tạo"
+    assert "1.mp3" in seen_before_confirm["text"] and "2.mp3" in seen_before_confirm["text"]
+    assert window.applied == [] and window._srt_plan is None
+    # Clicking "Bắt đầu tạo" on the Todo panel launches the queued render directly.
+    window.queue_panel.pause_resume_button.click()
+    assert window.applied == [1]

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ElevenLabs Session Sync</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>ElevenLabs Session Sync</h1>
+    <p id="tab-info" class="muted">Đang kiểm tra tab hiện tại…</p>
+  </header>
+
+  <section id="wrong-site" class="card hidden">
+    <p>Hãy mở trang <code>https://elevenlabs.io/app</code> trên tab hiện tại để Xuất hoặc Nhập phiên.</p>
+    <button id="btn-open-site" class="btn primary">Mở ElevenLabs</button>
+  </section>
+
+  <section id="controls" class="stack hidden">
+    <div class="card">
+      <h2>Xuất phiên sang ElevenLabs Tool</h2>
+      <p class="muted">Gồm Firebase IndexedDB + toàn bộ Cookie (kể cả HttpOnly) + localStorage.</p>
+      <div class="row">
+        <button id="btn-export-file" class="btn primary">Tải file JSON</button>
+        <button id="btn-export-copy" class="btn">Copy JSON</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Nhập phiên vào trình duyệt này</h2>
+      <p class="muted">Chọn file <code>elevenlabs-session-*.json</code> xuất từ Tool hoặc trình duyệt khác.</p>
+      <input id="file-input" type="file" accept=".json,application/json" class="hidden">
+      <div class="row">
+        <button id="btn-import-file" class="btn primary">Chọn file JSON</button>
+        <button id="btn-import-paste" class="btn">Dán từ Clipboard</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <button id="btn-diag" class="btn">Chẩn đoán vị trí phiên (ẩn token)</button>
+    </div>
+  </section>
+
+  <div id="status" class="status hidden" role="status"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

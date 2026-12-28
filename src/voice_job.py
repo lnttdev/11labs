@@ -11,26 +11,29 @@ from tts_setup import StepRunner, generate_script, voice_select_script
 
 _STEPS = {
     "loading": "đang chờ trang Text to Speech", "waiting-auth": "đang chờ trang đăng nhập xong",
-    "clearing": "đang xóa văn bản cũ", "pasting": "đang dán văn bản", "preparing": "đang kiểm tra credit",
+    "clearing": "đang xóa văn bản cũ", "pasting": "đang dán văn bản",
+    "auto-tagging": "đang chạy Auto-tag của ElevenLabs", "preparing": "đang kiểm tra credit",
     "api-error": "lỗi API, đang thử lại", "generating": "đang tạo giọng (Generate speech)",
     "downloading": "đang tải mp3",
     "voice-mismatch": "giọng trên trang bị đổi, đang chọn lại giọng",
 }
 _RESELECTS = 2  # per cue: the page switched voices by itself once in a real run
-DONE, QUOTA, ERROR = "done", "quota", "error"
+DONE, QUOTA, ERROR, PAUSED = "done", "quota", "error", "paused"
 
 
 class VoiceJob(QObject):
     progress = Signal(str)
-    finished = Signal(str, str)  # (DONE | QUOTA | ERROR, thông báo)
+    cue_changed = Signal(int, str, str)  # (part.index, "done" | "running" | "paused" | "quota" | "error", detail)
+    finished = Signal(str, str)  # (DONE | QUOTA | ERROR | PAUSED, thông báo)
 
     def __init__(self, page, parts: list[Part], parent: QObject | None = None, *,
                  retry_ms: int = 1000, max_attempts: int = 300, download_timeout_ms: int = 120000,
-                 voice: str = "", select_script=voice_select_script) -> None:
+                 voice: str = "", auto_tag: bool = False, select_script=voice_select_script) -> None:
         super().__init__(parent)
         self._page = page
         self._parts = parts
         self._voice = voice  # "" = Auto-select: whatever the page has
+        self._auto_tag = auto_tag
         self._select_script = select_script
         self._reselects = 0
         self._retry_ms = retry_ms
@@ -46,10 +49,19 @@ class VoiceJob(QObject):
     def start(self) -> None:
         # An mp3 already there (earlier run, or another account before a switch) is kept.
         self._finished_parts = [p for p in self._parts if p.path.exists()]
+        for part in self._finished_parts:
+            self.cue_changed.emit(part.index, DONE, "Đã có sẵn")
         self._page.profile().downloadRequested.connect(self._on_download)
         self._next()
 
+    def pause(self) -> None:
+        if self._current is not None:
+            self.cue_changed.emit(self._current.index, PAUSED, "Tạm dừng")
+        self._finish(PAUSED, "Đã tạm dừng tạo voice.")
+
     def stop(self) -> None:
+        if self._current is not None:
+            self.cue_changed.emit(self._current.index, PAUSED, "Đã dừng")
         self._finish(ERROR, "Đã dừng tạo voice.")
 
     def _label(self, part: Part) -> str:
@@ -68,12 +80,23 @@ class VoiceJob(QObject):
             self._finish(DONE, f"Đã đủ {len(self._parts)} file mp3 ({self.created} file mới) trong {folder}")
             return
         part = self._current = todo[0]
+        self.cue_changed.emit(part.index, "running", "đang bắt đầu…")
         run_id = f"{time.time()}-{part.index}"
-        self._runner = StepRunner(self._page, lambda: generate_script(part.text, part.path.name, run_id, self._voice),
-                                  {"download-started", "blocked", "quota", "clear-missing", "paste-mismatch",
-                                   "voice-mismatch", "voice-wrong"}, self,
-                                  retry_ms=self._retry_ms, max_attempts=self._max_attempts)
-        self._runner.progress.connect(lambda s, p=part: self.progress.emit(f"{self._label(p)}: {_STEPS.get(s, s)}…"))
+        self._runner = StepRunner(
+            self._page,
+            lambda: generate_script(part.text, part.path.name, run_id, self._voice, auto_tag=self._auto_tag),
+            {"download-started", "blocked", "quota", "clear-missing", "paste-mismatch",
+             "voice-mismatch", "voice-wrong"},
+            self,
+            retry_ms=self._retry_ms,
+            max_attempts=self._max_attempts,
+        )
+        self._runner.progress.connect(
+            lambda s, p=part: (
+                self.cue_changed.emit(p.index, "running", f"{_STEPS.get(s, s)}…"),
+                self.progress.emit(f"{self._label(p)}: {_STEPS.get(s, s)}…"),
+            )
+        )
         self._runner.finished.connect(self._on_step)
         self._runner.start()
 
@@ -95,10 +118,14 @@ class VoiceJob(QObject):
             self._runner.start()
             return
         if status == "voice-wrong":
+            if self._current is not None:
+                self.cue_changed.emit(self._current.index, ERROR, f"sai giọng ({data.get('used', '')})")
             self._finish(ERROR, f"{label}: ElevenLabs đã tạo bằng giọng \"{data.get('used', '')}\" thay vì "
                                 f"\"{self._voice}\"; không lưu file này.")
             return
         if status == "quota":
+            if self._current is not None:
+                self.cue_changed.emit(self._current.index, QUOTA, "hết credit")
             self._finish(QUOTA, f"{label.lower()}: {data.get('message', 'hết credit')}")
             return
         reasons = {
@@ -108,6 +135,8 @@ class VoiceJob(QObject):
             "paste-mismatch": "Văn bản trong ô soạn khác văn bản đã dán.",
             "left-page": "Đã rời trang Text to Speech.",
         }
+        if self._current is not None:
+            self.cue_changed.emit(self._current.index, ERROR, status)
         self._finish(ERROR, f"{label}: " + reasons.get(status, f"không tạo được (bước cuối: {data.get('last', status)})."))
 
     def _on_reselected(self, status: str, data: dict) -> None:
@@ -130,8 +159,10 @@ class VoiceJob(QObject):
             return
         self._timeout.stop()
         if item.state() != QWebEngineDownloadRequest.DownloadCompleted or not part.path.exists():
+            self.cue_changed.emit(part.index, ERROR, "tải mp3 lỗi")
             self._finish(ERROR, f"{self._label(part)}: tải mp3 lỗi ({item.interruptReasonString()}).")
             return
+        self.cue_changed.emit(part.index, DONE, f"đã tải {part.path.name}")
         self.progress.emit(f"{self._label(part)}: đã tải {part.path.name}.")
         self._finished_parts.append(part)
         self.created += 1

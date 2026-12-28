@@ -16,7 +16,7 @@ app = QApplication.instance() or QApplication([])
 
 from tts_setup import (
     AUTH_HOOK, LANGUAGE_CODES, LANGUAGES, PRESETS, TTS_URL, StepRunner, is_tts_url, settings_script,
-    voice_preload_script, voice_select_script,
+    voice_preload_script, voice_resolve_script, voice_select_script,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "tts.html"
@@ -268,3 +268,27 @@ def test_settings_expand_collapsed_language_row():
     assert result["status"] == "settings-done", result
     assert js(page, "document.getElementById('lang').textContent") == "Vietnamese"
     assert slider(page, "Stability") == "0.35"
+
+
+def test_voice_resolve_script_finds_mine_and_shared_voices():
+    page = load()
+    js(
+        page,
+        r"""
+        window.__xiAuth = {api: 'https://api.us.elevenlabs.io', auth: 'Bearer t1'};
+        window.fetch = (url) => {
+          const u = new URL(String(url));
+          const ok = (b) => Promise.resolve(new Response(JSON.stringify(b), {status: 200}));
+          if (u.pathname === '/v1/voices/aN7cv9yXNrfIR87bDmyD') return ok({voice_id: 'aN7cv9yXNrfIR87bDmyD', name: 'Ninh Đôn - Deep & Warm '});
+          if (u.pathname === '/v1/shared-voices' && u.searchParams.get('search') === 'shared123')
+            return ok({voices: [{voice_id: 'shared123', name: 'Shared Voice - Calm'}]});
+          return Promise.resolve(new Response('{}', {status: 404}));
+        }; 1
+        """,
+    )
+    r1 = run(page, lambda: voice_resolve_script("aN7cv9yXNrfIR87bDmyD", "r1"), {"voice-resolved", "voice-not-found"})
+    assert r1["status"] == "voice-resolved" and r1["data"]["name"] == "Ninh Đôn - Deep & Warm"
+    r2 = run(page, lambda: voice_resolve_script("shared123", "r2"), {"voice-resolved", "voice-not-found"})
+    assert r2["status"] == "voice-resolved" and r2["data"]["name"] == "Shared Voice - Calm"
+    r3 = run(page, lambda: voice_resolve_script("missing999", "r3"), {"voice-resolved", "voice-not-found"})
+    assert r3["status"] == "voice-not-found"

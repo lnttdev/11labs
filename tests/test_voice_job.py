@@ -176,3 +176,37 @@ def test_old_text_cleared_without_the_x_button_keeps_the_voice(tmp_path):
     assert result["status"] == "done", result
     assert generated(page) == ["Một.", "Hai."] and history_voices(page) == [VOICE, VOICE]
     assert not js(page, "!!window.clearPressed")
+
+
+def test_builtin_elevenlabs_auto_tag_runs_before_generate(tmp_path):
+    page = load()
+    js(
+        page,
+        r"""
+        window.autoTagClicks = 0;
+        const btn = document.createElement('button');
+        btn.setAttribute('data-testid', 'tts-v3-enhance-button');
+        btn.textContent = 'Auto-tag';
+        btn.onclick = () => {
+          window.autoTagClicks++;
+          btn.disabled = true;
+          btn.textContent = 'Loading...\nAuto-tag';
+          const gen = document.querySelector('[data-testid="tts-generate"]');
+          if (gen) gen.disabled = true;
+          setTimeout(() => {
+            window.content = '[thoughtful] ' + window.content;
+            btn.disabled = false;
+            btn.textContent = 'Auto-tag';
+            if (gen) gen.disabled = false;
+          }, 120);
+        };
+        document.body.appendChild(btn);
+        1
+        """,
+    )
+    todo = parts(tmp_path, "Có bao giờ bạn tự hỏi?")
+    result = run(page, todo, auto_tag=True)
+    assert result["status"] == "done", result
+    assert js(page, "window.autoTagClicks") == 1
+    assert generated(page) == ["[thoughtful] Có bao giờ bạn tự hỏi?"]
+    assert any("Auto-tag" in s for s in result["steps"])

@@ -214,16 +214,58 @@ def voice_preload_script(codes: dict[str, str], run_id: str) -> str:
 """, codes=codes, runId=run_id)
 
 
-def voice_select_script(name: str) -> str:
-    """Chọn giọng theo tên đầy đủ ("Tên - mô tả"): tìm ở Explore rồi My voices, bấm Use."""
+def voice_resolve_script(voice_id: str, run_id: str) -> str:
+    """Tra tên giọng từ Voice ID qua API của trang (My voices / default / Voice Library)."""
+    return _script(r"""
+  let job = window.__xiResolveVoice;
+  if (!job || job.runId !== runId) {
+    const auth = window.__xiAuth;
+    if (!auth) return {status: 'waiting-auth'};
+    job = window.__xiResolveVoice = {runId, finished: false, name: '', source: ''};
+    (async () => {
+      const get = async (path) => {
+        const r = await fetch(auth.api + path, {headers: {Authorization: auth.auth}});
+        if (!r.ok) return null;
+        return r.json();
+      };
+      try {
+        const mine = await get('/v1/voices/' + encodeURIComponent(voiceId));
+        if (mine && typeof mine.name === 'string' && mine.name.trim()) {
+          job.name = mine.name.trim();
+          job.source = 'mine';
+        }
+      } catch (e) {}
+      if (!job.name) {
+        try {
+          const shared = await get('/v1/shared-voices?search=' + encodeURIComponent(voiceId) + '&page_size=20');
+          const hit = ((shared && shared.voices) || []).find((v) => v && v.voice_id === voiceId && v.name);
+          if (hit) {
+            job.name = String(hit.name).trim();
+            job.source = 'library';
+          }
+        } catch (e) {}
+      }
+      job.finished = true;
+    })();
+  }
+  if (!job.finished) return {status: 'voice-resolving'};
+  if (job.name) return {status: 'voice-resolved', name: job.name, source: job.source, voice_id: voiceId};
+  return {status: 'voice-not-found', voice_id: voiceId};
+""", voiceId=voice_id, runId=run_id)
+
+
+def voice_select_script(name: str, *, voice_id: str = "") -> str:
+    """Chọn giọng theo tên đầy đủ ("Tên - mô tả") hoặc Voice ID: tìm ở Explore rồi My voices, bấm Use."""
     return _script(r"""
   const sel = selector();
   if (!sel) return {status: openPanel() ? 'panel-opening' : 'loading'};
-  if (txt(sel) === name || sel.getAttribute('aria-label') === 'Select voice - ' + name) {
-    if (dialog()) escape();
-    return {status: 'voice-done'};
-  }
+  const currentName = txt(sel);
   const dlg = dialog();
+  const targetName = name || (dlg && dlg.dataset.ttsPicked) || '';
+  if (targetName && (currentName === targetName || sel.getAttribute('aria-label') === 'Select voice - ' + targetName)) {
+    if (dlg) escape();
+    return {status: 'voice-done', selected: currentName};
+  }
   if (!dlg) {
     if (!vis(sel)) return {status: openPanel() ? 'panel-opening' : 'loading'};
     press(sel);
@@ -241,23 +283,36 @@ def voice_select_script(name: str) -> str:
   const search = [...dlg.querySelectorAll('input')].find((i) => vis(i) && /start typing|search/i.test(i.placeholder || '')
     && !/languages/i.test(i.placeholder || ''));
   if (!search) return {status: 'picker-loading'};
-  const short = name.split(/ [-–] /)[0];
-  if (search.value !== short) { setValue(search, short); return {status: 'voice-searching'}; }
-  const use = [...dlg.querySelectorAll('button[aria-label^="Select "]')].filter(vis)
-    .find((b) => b.getAttribute('aria-label').slice(7).trim() === name);
-  if (use) { press(use); return {status: 'voice-picked'}; }
+  const phase = dlg.dataset.ttsPhase;
+  const query = phase === 'explore-id' || !name ? voiceId : name.split(/ [-–] /)[0];
+  if (search.value !== query) { setValue(search, query); return {status: 'voice-searching'}; }
+  const useButtons = [...dlg.querySelectorAll('button[aria-label^="Select "]')].filter(vis);
+  const use = (name && useButtons.find((b) => b.getAttribute('aria-label').slice(7).trim() === name))
+    || (voiceId && query === voiceId && useButtons.length === 1 ? useButtons[0] : null);
+  if (use) {
+    const pickedName = use.getAttribute('aria-label').slice(7).trim();
+    if (!name && pickedName) dlg.dataset.ttsPicked = pickedName;
+    press(use);
+    return {status: 'voice-picked'};
+  }
   const waited = +(dlg.dataset.ttsWait || 0) + 1;
   dlg.dataset.ttsWait = waited;
   const mine = tab(dlg, 'My voices');
-  if (waited > 4 && dlg.dataset.ttsPhase === 'explore' && mine) {
+  if (waited > 4 && phase === 'explore' && mine) {
     press(mine); dlg.dataset.ttsWait = 0; dlg.dataset.ttsPhase = 'mine';
     return {status: 'voice-tab'};
   }
+  if (waited > 4 && phase === 'mine' && voiceId && name && explore) {
+    press(explore); dlg.dataset.ttsWait = 0; dlg.dataset.ttsPhase = 'explore-id';
+    return {status: 'voice-tab'};
+  }
   return {status: 'voice-waiting'};
-""", name=name)
+""", name=name, voiceId=voice_id)
 
 
-def generate_script(text: str, filename: str, run_id: str, voice: str = "") -> str:
+def generate_script(
+    text: str, filename: str, run_id: str, voice: str = "", *, auto_tag: bool = False
+) -> str:
     """Một đoạn: xóa ô văn bản, dán ``text``, bấm Generate speech, chờ bản ghi History mới
     rồi tải audio về với tên ``filename`` (QtWebEngine phát downloadRequested).
 
@@ -294,7 +349,7 @@ def generate_script(text: str, filename: str, run_id: str, voice: str = "") -> s
   const generate = document.querySelector('[data-testid="tts-generate"]');
   if (job.phase === 'fill') {
     const now = content();
-    if (now === text) { job.phase = 'snapshot'; }
+    if (now === text) { job.phase = autoTag ? 'autotag' : 'snapshot'; }
     else if (now) {
       // Delete only the text inside the speaker node: the X ("Clear text") drops the whole speaker
       // block and the new one comes back with the default voice (real run 2026-12-26).
@@ -314,12 +369,34 @@ def generate_script(text: str, filename: str, run_id: str, voice: str = "") -> s
       return {status: 'pasting'};
     }
   }
+  if (job.phase === 'autotag') {
+    const enhance = document.querySelector('[data-testid="tts-v3-enhance-button"]');
+    if (!enhance) {
+      job.phase = 'snapshot';
+    } else if (!job.enhanceClicked) {
+      if (enhance.disabled) return {status: 'auto-tagging'};
+      job.beforeTag = content();
+      job.enhanceClicked = Date.now();
+      enhance.click();
+      return {status: 'auto-tagging'};
+    } else {
+      const busy = enhance.disabled || /loading/i.test(txt(enhance)) || (generate && generate.disabled);
+      const elapsed = Date.now() - job.enhanceClicked;
+      const changed = content() !== job.beforeTag;
+      if ((!busy && (changed || elapsed > 1500)) || elapsed > 25000) {
+        job.phase = 'snapshot';
+      } else {
+        return {status: 'auto-tagging'};
+      }
+    }
+  }
   if (job.phase === 'snapshot') {  // History before generating (the new item is ours) + credits left
     if (!job.busy) { job.busy = true;
+      const needed = (content() || text).length;
       history().then((items) => { job.before = items.map((h) => h.history_item_id);
         return api('/v1/user/subscription').then((r) => r.json()); })
         .then((sub) => { const left = sub.character_limit - sub.character_count;
-          if (left < text.length) job.quota = `Hết credit: còn ${left}, câu này cần ${text.length}.`;
+          if (left < needed) job.quota = `Hết credit: còn ${left}, câu này cần ${needed}.`;
           else job.phase = 'generate'; })
         .catch((e) => { job.error = String(e); }).finally(() => { job.busy = false; }); }
     return {status: job.error ? 'api-error' : 'preparing', error: job.error};
@@ -357,7 +434,7 @@ def generate_script(text: str, filename: str, run_id: str, voice: str = "") -> s
     return {status: 'downloading', error: job.error};
   }
   return {status: 'download-started', item: job.item};
-""", text=text, filename=filename, runId=run_id, voice=voice)
+""", text=text, filename=filename, runId=run_id, voice=voice, autoTag=auto_tag)
 
 
 class StepRunner(QObject):
